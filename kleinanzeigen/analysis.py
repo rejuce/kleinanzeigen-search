@@ -83,11 +83,12 @@ PC_KEYWORDS = re.compile(r"\b(gaming\s*-?\s*pc|gaming\s*setup|desktop\s*-?\s*pc|
 class CardInfo:
     adid: str
     title: str
-    price: Optional[float]
-    negotiable: bool
-    location: str
-    posted: str
-    url: str
+    slug: str = ""
+    price: Optional[float] = None
+    negotiable: bool = False
+    location: str = ""
+    posted: str = ""
+    url: str = ""
     vrmb_16gb: Optional[bool] = None       # True/False/None (unknown)
     vrmb_evidence: str = ""
     model: Optional[str] = None
@@ -199,6 +200,7 @@ def enrich(items: list[dict]) -> list[CardInfo]:
         ci = CardInfo(
             adid=it["adid"],
             title=title,
+            slug=it.get("slug", ""),
             price=it.get("price"),
             negotiable=it.get("negotiable", False),
             location=it.get("location", ""),

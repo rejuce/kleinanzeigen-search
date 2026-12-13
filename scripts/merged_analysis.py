@@ -23,7 +23,7 @@ from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from kleinanzeigen.analysis import enrich, price_stats  # noqa: E402
+from kleinanzeigen.analysis import MODEL_SPECS, enrich, price_stats  # noqa: E402
 
 import matplotlib
 matplotlib.use("Agg")
@@ -39,21 +39,57 @@ GPU_PATTERNS = [
     ("RTX 4060 Ti", re.compile(r"4060\s*ti", re.I)),
     ("RTX 5060", re.compile(r"\b5060\b(?!.*ti)", re.I)),
     ("RX 9060 XT", re.compile(r"9060\s*xt", re.I)),
+    ("RX 6800", re.compile(r"6800\s*(xt)?", re.I)),
     ("RTX 3060", re.compile(r"\b3060\b", re.I)),
 ]
 
-SWAP_RE = re.compile(r"\btausch(e)?\b|\btausche\b|\bfür\s+eine\b.*\bgegen\b", re.I)
-WTB_RE = re.compile(r"^\s*(suche|✨|★|ankauf|kf[oa]ufe|gesucht|buy)\b|gesucht\s*$|ich\s+suche", re.I)
+
+def _first_match(source: str):
+    """Return (name, pos) of the earliest-matching GPU pattern, or None.
+
+    Earliest position wins because comparison mentions ('wie 3080 5060 TI')
+    appear at the end of titles, while the actual product comes first.
+    """
+    best = None
+    for name, pat in GPU_PATTERNS:
+        m = pat.search(source)
+        if m and (best is None or m.start() < best[1]):
+            best = (name, m.start())
+    return best
+
+SWAP_RE = re.compile(r"\btausch|\bgegen\b|tauschen|tausche", re.I)
+WTB_RE = re.compile(r"^\s*(suche|✨|★|ankauf|kf[oa]ufe|gesucht|buy)\b|gesucht\s*$|ich\s+s[cu]{1,2}[hu]?e", re.I)
+# 'ich suche' incl. common typos (scuhe, suche, such e...)
+WTB_DESC_RE = re.compile(r"ich\s+s[a-zü]{0,3}[hu]{1,2}[eü]?\b.{0,20}(eine|rtx|grafikkarte|gpu)|suche\s+hier", re.I)
 BOX_ONLY_RE = re.compile(r"\bnur\s+(ovp|leerkarton|originalverpackung|box)|keine\s+karte|ohne\s+grafikkarte|nur\s+verpackung", re.I)
 WATERBLOCK_RE = re.compile(r"waterblock|wasserkühlung.*(zubehör|kühlkörper)|kühler\s+für", re.I)
+EGPU_RE = re.compile(r"\begpu\b|ai\s*box|thunderbolt", re.I)
 
 
-def detect_gpu(title: str, desc: str) -> str:
-    text = f"{title} {desc[:300]}"
-    for name, pat in GPU_PATTERNS:
-        if pat.search(text):
-            return name
+def detect_gpu(title: str, desc: str, slug: str = "") -> str:
+    """Classify the GPU being SOLD from the TITLE first (most reliable).
+
+    Descriptions are NOT used for GPU identification: sellers routinely
+    mention other cards there ('wie 3080 5060 TI', 'ich verkaufe eine
+    5070 Ti' typos, comparison charts). Empty/generic titles fall back to
+    the URL slug, which is seller-written but usually model-accurate.
+    """
+    for source in (title, slug.replace("-", " ")):
+        if not source.strip():
+            continue
+        hit = _first_match(source)
+        if hit:
+            return hit[0]
     return "Other"
+
+
+def model_series(card) -> str | None:
+    """Extract the series (e.g. '5060 Ti') from a known AIB model keyword."""
+    text = f"{html_lib.unescape(card.title)} {card.description_snippet or ''}".lower()
+    if not card.model:
+        return None
+    m = re.search(r"(4060|5060|4070|5070|3060|9060)", card.model)
+    return m.group(1) if m else None
 
 
 def seller_age_days(active_since: str | None):
@@ -85,7 +121,7 @@ def classify(card):
     """Return (keep: bool, reason: str)."""
     title = html_lib.unescape(card.title)
     desc = (card.full_description or "") + " " + (card.description_snippet or "")
-    if WTB_RE.search(title) or WTB_RE.search(desc[:120]):
+    if WTB_RE.search(title) or WTB_DESC_RE.search(desc[:300]) or re.match(r"\s*suche\b", desc, re.I):
         return False, "want-to-buy ad"
     if SWAP_RE.search(title):
         return False, "swap ad (Tausch)"
@@ -101,15 +137,18 @@ def classify(card):
 
 
 def form_factor_label(c) -> str:
+    suspect = "PRICE-BELOW-MARKET" in (c.form_factor_evidence or "")
     if c.compact_2slot:
-        return "2-SLOT ✓"
-    if c.slots is None:
-        return "?"
-    if c.slots >= 3:
-        return f"{c.slots}-slot ✗"
-    if c.height_class == "tall":
-        return "2.5-slot/tall ✗"
-    return f"{c.slots}-slot ~"
+        base = "2-SLOT ✓"
+    elif c.slots is None:
+        base = "?"
+    elif c.slots >= 3:
+        base = f"{c.slots}-slot ✗"
+    elif c.height_class == "tall":
+        base = "2.5-slot/tall ✗"
+    else:
+        base = f"{c.slots}-slot ~"
+    return base + (" ⚠" if suspect else "")
 
 
 def make_chart(groups, out_path):
@@ -150,6 +189,7 @@ def make_chart(groups, out_path):
         for c in sorted([c for c in cards if c.price], key=lambda x: x.price)[:5]:
             ax2.plot(c.price, y, "v", color="black", ms=6)
             ax2.annotate(f"{c.price:.0f}", (c.price, y + 0.17), ha="center", fontsize=7.5)
+    # silence: orientation deprecation handled by matplotlib default
     ax2.set_yticks(range(1, len(groups) + 1))
     ax2.set_yticklabels(list(groups.keys()), fontsize=10)
     ax2.set_xlabel("Price (€)")
@@ -224,10 +264,24 @@ def main():
         if not keep:
             dropped[reason] = dropped.get(reason, 0) + 1
             continue
-        gpu = detect_gpu(html_lib.unescape(c.title), c.full_description or "")
+        gpu = detect_gpu(html_lib.unescape(c.title), c.full_description or "", c.slug)
+        # cross-check with AIB model keyword when title was empty/ambiguous
+        if gpu == "Other" and c.model:
+            ser = model_series(c)
+            if ser == "4060":
+                gpu = "RTX 4060 Ti"
+            elif ser == "5060":
+                gpu = "RTX 5060 Ti"
         if gpu not in groups:
             other_gpu.append((gpu, c))
             continue
+        if EGPU_RE.search(html_lib.unescape(c.title)):
+            other_gpu.append((gpu + " (eGPU/Box)", c))
+            continue
+        # price plausibility flags (kept, but marked for manual review)
+        if gpu == "RTX 4060 Ti" and c.price and c.price < 250:
+            c.form_factor_evidence = (c.form_factor_evidence + "; ") if c.form_factor_evidence else ""
+            c.form_factor_evidence += "PRICE-BELOW-MARKET (suspect)"
         if c.vrmb_16gb is False:
             continue  # explicit 8GB -> not a 16GB listing
         if c.vrmb_16gb is None:
