@@ -19,6 +19,25 @@ No cookies, no TLS fingerprint rotation, no headless browser needed for
 read-only searches. The fetcher detects Akamai block pages (markers:
 "Access Denied", "Reference #", "captcha") and backs off instead of hammering.
 
+### Page variants (important)
+
+Detail pages are served in two variants depending on UA and session state:
+
+| variant | size | seller block | description |
+|---|---|---|---|
+| full SSR (desktop UA, 1st request) | ~215KB | `userprofile-vip-details-text` span, clean | JSON-LD Product |
+| React (desktop UA, later requests) | ~1.5MB | `Aktiv seit <!-- -->DD.MM.YYYY` (comment nodes!) | only in HTML-escaped JSON (`seoContents`) |
+| mobile (iPhone UA) | ~90KB | none | clean JSON-LD Product |
+
+Consequences baked into the code:
+
+- **Crawl with the mobile UA** (`Fetcher(mobile=True)`, default): stable,
+  lightweight, clean JSON-LD descriptions.
+- **Seller account age** is fetched per unique `userId` from
+  `/s-bestandsliste.html?userId=<id>` (~57KB, mobile-served, reliable).
+- The `ACTIVE_SINCE_RE` regex tolerates `<!-- -->` comment nodes so the
+  React variant parses too.
+
 What triggers Akamai (avoid): parallel requests, sub-second delays,
 python-requests default UA, many detail-page fetches back-to-back, datacenter
 IPs. If blocked: wait, or use a real browser session.

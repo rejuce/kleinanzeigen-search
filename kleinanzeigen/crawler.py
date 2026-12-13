@@ -6,7 +6,12 @@ import re
 from urllib.parse import quote_plus
 
 from .fetcher import Fetcher
-from .parser import parse_detail_page, parse_result_count, parse_search_page
+from .parser import (
+    parse_detail_page,
+    parse_result_count,
+    parse_search_page,
+    parse_seller_profile,
+)
 
 BASE = "https://www.kleinanzeigen.de"
 
@@ -76,6 +81,8 @@ def fetch_details(items: list[dict], fetcher: Fetcher, fields: set[str] | None =
     """Fetch detail pages for items and merge seller/description info.
 
     fields: subset of {'seller', 'description'} — only fetch pages when needed.
+    Seller account age ('Aktiv seit') is additionally resolved per UNIQUE
+    userId via the seller profile page, which is cheap and reliable.
     """
     fields = fields or {"seller", "description"}
     for it in items:
@@ -87,9 +94,30 @@ def fetch_details(items: list[dict], fetcher: Fetcher, fields: set[str] | None =
         d = parse_detail_page(html)
         if "seller" in fields:
             it["seller_name"] = d["seller_name"]
-            it["seller_type"] = d["seller_type"]
-            it["active_since"] = d["active_since"]
-            it["user_id"] = d["user_id"]
+            it["seller_type"] = d["seller_type"] or it.get("seller_type")
+            it["active_since"] = d["active_since"] or it.get("active_since")
+            it["user_id"] = d["user_id"] or it.get("user_id")
         if "description" in fields:
-            it["full_description"] = d["full_description"]
+            it["full_description"] = d["full_description"] or it.get("full_description")
+
+    if "seller" in fields:
+        # per-unique-seller profile fetch for account age
+        cache: dict[str, dict] = {}
+        for it in items:
+            uid = it.get("user_id")
+            if not uid:
+                continue
+            if uid in cache:
+                prof = cache[uid]
+            else:
+                try:
+                    ph = fetcher.get(f"https://www.kleinanzeigen.de/s-bestandsliste.html?userId={uid}")
+                    prof = parse_seller_profile(ph)
+                except Exception:
+                    prof = {}
+                cache[uid] = prof
+            if prof.get("active_since") and not it.get("active_since"):
+                it["active_since"] = prof["active_since"]
+            if prof.get("seller_type") and not it.get("seller_type"):
+                it["seller_type"] = prof["seller_type"]
     return items

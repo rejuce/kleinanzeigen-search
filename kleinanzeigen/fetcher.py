@@ -37,6 +37,17 @@ UA_POOL = [
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:132.0) Gecko/20100101 Firefox/132.0",
 ]
 
+# Mobile UA: serves a stable, lightweight (~90KB) page variant with a clean
+# JSON-LD Product block. The desktop UA alternates between a full SSR page
+# (~215KB, with seller 'Aktiv seit' block) and a heavy React variant (~1.5MB,
+# seller block rendered with <!-- --> comment nodes, no JSON-LD description).
+# For reliable crawling use the mobile variant everywhere; fetch seller account
+# age separately via /s-bestandsliste.html?userId=<id> (also mobile-served).
+MOBILE_UA = (
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 "
+    "(KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1"
+)
+
 BASE_HEADERS = {
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
     "Accept-Language": "de-DE,de;q=0.9,en;q=0.8",
@@ -65,15 +76,17 @@ class Fetcher:
         timeout: float = 25.0,
         max_retries: int = 2,
         verbose: bool = True,
+        mobile: bool = True,
     ) -> None:
         self.min_delay = min_delay
         self.max_delay = max_delay
         self.timeout = timeout
         self.max_retries = max_retries
         self.verbose = verbose
+        self.mobile = mobile
         self.session = requests.Session()
         self.session.headers.update(BASE_HEADERS)
-        self.session.headers["User-Agent"] = random.choice(UA_POOL)
+        self.session.headers["User-Agent"] = MOBILE_UA if mobile else random.choice(UA_POOL)
         self._last_request = 0.0
         self.n_requests = 0
 

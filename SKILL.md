@@ -37,11 +37,16 @@ Known-good URL patterns (verified 2026-12-13):
 - Detail page slug: `/s-anzeige/<slug>/<adid>-<categoryId>-<locationId>`
   - categoryId in URL: `225` = PC-Zubehör & Software, `228` = Computers & Zubehör
     (whole PCs etc. often land here)
-- Seller info on detail page: `Aktiv seit DD.MM.YYYY` (account age),
-  `Privater Nutzer` / `Gewerblicher Nutzer`, `userId=<n>`, full description in
-  JSON-LD `description`.
+- Seller info: detail pages come in 3 variants (full SSR ~215KB desktop-UA,
+  React ~1.5MB with `<!-- -->` comment nodes inside `Aktiv seit`, mobile ~90KB).
+  The CLI defaults to the **mobile UA** (stable, clean JSON-LD Product
+  description). Account age (`Aktiv seit DD.MM.YYYY`) is resolved per unique
+  `userId` via `https://www.kleinanzeigen.de/s-bestandsliste.html?userId=<id>`
+  (~57KB, reliable). Seller type: `Privater Nutzer` / `Gewerblicher Nutzer`.
 - Result count: `N Ergebnisse` (present on unfiltered searches, sometimes
   missing on facet-filtered pages).
+- `scripts/re_enrich.py FILE.json ...` re-fetches missing details/seller ages
+  for a saved crawl JSON (mobile variant + per-seller profile cache).
 
 ## Prerequisites
 
