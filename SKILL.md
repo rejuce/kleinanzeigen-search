@@ -1,21 +1,27 @@
 ---
 name: Kleinanzeigen Search
-description: Search kleinanzeigen.de (German classifieds) listings with a polite scraper CLI. Use when asked to find/search items on kleinanzeigen.de, analyze price distributions of listings, check seller accounts/VRAM/form-factor of GPU ads, or build watchlists of cheap offerings for resale.
+description: Search kleinanzeigen.de (German classifieds) listings with a polite scraper CLI. Use when asked to find/search items on kleinanzeigen.de, analyze price distributions of listings, check seller accounts, or build watchlists of cheap offerings. Product-agnostic: any query works; domain-specific filtering (e.g. GPUs) is done in the analysis layer.
 ---
 
 # Kleinanzeigen Search (kleinanzeigen.de)
 
-Search and analyze listings on **kleinanzeigen.de** (formerly eBay-Kleinanzeigen)
-with a small, polite Python CLI. Use this skill when the user wants to find
-listings, compare prices, detect suspicious/very cheap offers, or analyze
-GPU listings (VRAM, card model, 2-slot form factor).
+Search listings on **kleinanzeigen.de** (formerly eBay-Kleinanzeigen) with a
+small, polite Python CLI. The skill is **product-agnostic**: it crawls ANY
+query and analyzes ANY saved crawl JSON (price stats, top-N cheapest,
+optional chart, seller account age).
+
+What a specific search is *looking for* — e.g. "only genuine 16GB graphics
+cards", "only items with OVP", "exclude swaps" — is **application logic that
+belongs in the prompt/caller layer**, not in this skill. See
+"Domain-specific analysis" below; `scripts/gpu_analysis.py` is a worked
+example of that pattern.
 
 ## When to Use
 
 - "Find X on kleinanzeigen", "was gibt's für Y auf Kleinanzeigen"
-- Price-distribution / "cheap offer" analysis of listings
-- GPU listing analysis (16GB verification, compact 2-slot cards)
-- Checking seller account age before buying/reselling
+- Price-distribution / "cheap offer" analysis of any listing set
+- Checking seller account age / type before buying or reselling
+- Building watchlists or resale analyses (with caller-side filtering)
 
 ## How the site is accessed (important)
 
@@ -31,12 +37,11 @@ Known-good URL patterns (verified 2026-12-13):
 
 - Search: `https://www.kleinanzeigen.de/s-<query>/k0` (query words joined by `-`)
 - Pagination: `https://www.kleinanzeigen.de/s-seite:<N>/<query>/k0` (NOT `?seite=N`)
-- Category filter: append `,c225` (c225 = PC-Zubehör & Software)
-- Subcategory facet (bare graphics cards only):
-  `https://www.kleinanzeigen.de/s-<query>/k0,c225+pc_zubehoer_software.art_s:grafikkarten`
+- Category filter: append `,c<id>` (e.g. `c225` = PC-Zubehör & Software)
+- Subcategory facet: `,c<id>+<facet-path>` (example:
+  `c225+pc_zubehoer_software.art_s:grafikkarten` restricts to bare graphics
+  cards; facets are category-specific — check the site's filter URLs)
 - Detail page slug: `/s-anzeige/<slug>/<adid>-<categoryId>-<locationId>`
-  - categoryId in URL: `225` = PC-Zubehör & Software, `228` = Computers & Zubehör
-    (whole PCs etc. often land here)
 - Seller info: detail pages come in 3 variants (full SSR ~215KB desktop-UA,
   React ~1.5MB with `<!-- -->` comment nodes inside `Aktiv seit`, mobile ~90KB).
   The CLI defaults to the **mobile UA** (stable, clean JSON-LD Product
@@ -72,8 +77,8 @@ python3 -m kleinanzeigen analyze data.json [--top 5] [--chart chart.png]
 
 | flag | meaning |
 |---|---|
-| `--category c225` | restrict to PC-Zubehör & Software |
-| `--facet pc_zubehoer_software.art_s:grafikkarten` | bare graphics cards only (needs `--category c225`) |
+| `--category c225` | restrict to a category (id, e.g. c225 = PC-Zubehör & Software) |
+| `--facet <facet-path>` | subcategory facet (needs `--category`; see URL patterns above) |
 | `--max-pages N` | cap result pages (default 10, ~25 items/page) |
 | `--details seller` | also fetch detail pages for account age / seller type |
 | `--details description` | also fetch full descriptions |
@@ -83,10 +88,14 @@ python3 -m kleinanzeigen analyze data.json [--top 5] [--chart chart.png]
 
 ### analyze
 
-- prints counts, filters out "Suche/Ankauf" (want-to-buy) ads and whole-PC
-  listings, price stats (min/q1/median/q3/max, IQR outliers), a per-listing
-  16GB-status + compact-2-slot table, and the top-N cheapest candidates
+Generic, product-agnostic post-processing of a saved crawl JSON:
+
+- drops want-to-buy ("Suche/Ankauf") ads, then prints price stats
+  (min/q1/median/q3/max, mean, IQR outliers) and the top-N cheapest offers
 - `--chart out.png` renders histogram + box plot of prices (needs matplotlib)
+
+Any further filtering or classification (e.g. "only 16GB GPUs") is done by
+the caller — see below.
 
 ## Output JSON schema
 
@@ -95,19 +104,23 @@ price, price_raw, negotiable, location, posted, shipping, buy_now, n_images,
 url` — plus `seller_name, seller_type, active_since, user_id, full_description`
 when `--details` was used.
 
-## GPU analysis notes (analysis.py)
+## Domain-specific analysis (prompt layer)
 
-- **VRAM detection**: looks for `16GB`/`8GB` in title first, then description
-  context (`VRAM`, `Grafik`, `Speicher`). Beware: "16GB RAM" in a PC title is
-  system RAM, not VRAM — the code skips those. Ambiguous → `None` (unknown),
-  which must be verified manually via the ad text/photos.
-- **Form factor (2-slot / compact)**: model-name knowledge table
-  (Ventus 2X, Dual, Twin Edge, Windforce, TUF, Gaming X Trio, …) plus keyword
-  hints ("dual fan", "2. Slot", "ITX"). This is a heuristic from public
-  reference specs — for a real purchase decision, confirm dimensions with the
-  seller. `compact_2slot=True` means: ≤2 slots, not tall, ≤ standard length.
-- **Buy requests**: titles starting with "Suche"/"Ankauf"/"✨" are excluded
-  from price analysis automatically.
+The CLI stays generic on purpose. When the task has a domain angle (a product
+category, a spec to verify, a form factor, a condition), encode that logic in
+the **prompt** that drives the skill, typically as a small post-processing
+script over the saved crawl JSON that:
+
+1. loads `items[]` via `kleinanzeigen.analysis.enrich()` (typed `Listing`s),
+2. classifies/filters listings according to the task's criteria,
+3. computes stats (`price_stats`) and renders tables/charts.
+
+`scripts/gpu_analysis.py` is the reference implementation for one such domain
+("genuine 16GB bare graphics cards, compact form factor preferred"): GPU model
+detection from titles, VRAM verification, AIB form-factor heuristics,
+swap/box-only/accessory filtering, seller-age flags, and a markdown report.
+Adapt that pattern (or write a fresh small script) for other domains instead
+of adding domain knowledge to the package.
 
 ## Etiquette / safety rules
 
